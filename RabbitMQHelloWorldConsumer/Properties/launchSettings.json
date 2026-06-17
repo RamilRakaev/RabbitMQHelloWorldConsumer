@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "RabbitMQHelloWorldConsumer": {
+      "commandName": "Project",
+      "commandLineArgs": "kern.*"
+    }
+  }
+}
