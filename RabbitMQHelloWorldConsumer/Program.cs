@@ -18,19 +18,19 @@ namespace RabbitMQHelloWorldConsumer
                 {
                     exchangeName = "orders.direct",
                     queueName = "order-created.queue",
-                    routingKey = "order-created",
+                    routingKey = "order-created.queue",
                 }),
                 await StartConsume(connection, new()
                 {
                     exchangeName = "orders.direct",
                     queueName = "order-paid.queue",
-                    routingKey = "order-paid",
+                    routingKey = "order-paid.queue",
                 }),
                 await StartConsume(connection, new()
                 {
                     exchangeName = "orders.direct",
                     queueName = "order-cancelled.queue",
-                    routingKey = "order-cancelled",
+                    routingKey = "order-cancelled.queue",
                 })];
 
             Console.ReadLine();
