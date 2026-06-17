@@ -16,22 +16,23 @@ namespace RabbitMQHelloWorldConsumer
             IChannel[] channels = [
                 await StartConsume(connection, new()
                 {
-                    exchangeName = "orders.direct",
-                    queueName = "order-created.queue",
-                    routingKey = "order-created.queue",
+                    exchangeName = "orders.created.fanout",
+                    queueName = "email-notification-consumer",
+                    routingKey = "email-notification-consumer",
                 }),
                 await StartConsume(connection, new()
                 {
-                    exchangeName = "orders.direct",
-                    queueName = "order-paid.queue",
-                    routingKey = "order-paid.queue",
+                    exchangeName = "orders.created.fanout",
+                    queueName = "telegram-notification-consumer",
+                    routingKey = "telegram-notification-consumer",
                 }),
                 await StartConsume(connection, new()
                 {
-                    exchangeName = "orders.direct",
-                    queueName = "order-cancelled.queue",
-                    routingKey = "order-cancelled.queue",
-                })];
+                    exchangeName = "orders.created.fanout",
+                    queueName = "audit-log-consumer",
+                    routingKey = "audit-log-consumer",
+                }),
+            ];
 
             Console.ReadLine();
 
@@ -59,9 +60,9 @@ namespace RabbitMQHelloWorldConsumer
         {
             IChannel channel = await connection.CreateChannelAsync();
 
-            await channel.ExchangeDeclareAsync(parameters.exchangeName, ExchangeType.Direct);
-            await channel.QueueDeclareAsync(parameters.queueName, true, false, false, null);
-            await channel.QueueBindAsync(parameters.queueName, parameters.exchangeName, parameters.routingKey, null);
+            await channel.ExchangeDeclareAsync(parameters.exchangeName, ExchangeType.Fanout);
+            await channel.QueueDeclareAsync(parameters.queueName, false, true, false, null);
+            await channel.QueueBindAsync(parameters.queueName, parameters.exchangeName, "", null);
             await channel.BasicQosAsync(0, 10, false);
 
             return channel;
