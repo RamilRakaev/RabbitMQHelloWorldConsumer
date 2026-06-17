@@ -33,14 +33,12 @@ namespace RabbitMQHelloWorldConsumer
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += async (ch, ea) =>
             {
-                var pizza = JsonSerializer.Deserialize<Pizza>(ea.Body.Span);
-                var ingredients = string.Join(", ", pizza.Ingredients);
-                Console.WriteLine($"Pizza: {ingredients} and {pizza.Dough}");
+                var message = JsonSerializer.Deserialize<Message>(ea.Body.Span);
+                
+                Console.WriteLine($"Id: {message.Id}, Text: {message.Text}, Created At: {message.CreatedAt}");
                 await channel.BasicAckAsync(ea.DeliveryTag, false);
             };
             await channel.BasicConsumeAsync(queueName, false, consumer);
-
-
 
             Console.ReadLine();
 
@@ -54,9 +52,10 @@ namespace RabbitMQHelloWorldConsumer
         }
     }
 
-    record Pizza
+    record Message
     {
-        public string Dough { get; set; }
-        public string[] Ingredients { get; set; }
+        public Guid Id { get; set; }
+        public string Text { get; set; }
+        public DateTime CreatedAt { get; set; }
     }
 }
