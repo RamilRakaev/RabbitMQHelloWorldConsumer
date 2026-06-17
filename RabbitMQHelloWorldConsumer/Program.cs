@@ -11,9 +11,9 @@ namespace RabbitMQHelloWorldConsumer
         {
             RabbitMQParameters rabbitMQParameters = new()
             {
-                exchangeName = "FuckingExchange",
-                queueName = "FuckingQueue",
-                routingKey = "FuckingExchangeWithFuckingQueue",
+                exchangeName = "hello",
+                queueName = "hello.queue",
+                routingKey = "hello.queue",
             };
 
             ConnectionFactory factory = new()
@@ -87,7 +87,6 @@ namespace RabbitMQHelloWorldConsumer
         public string queueName { get; set; }
         public string routingKey { get; set; }
     }
-
 
     record Work
     {
