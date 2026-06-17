@@ -9,26 +9,29 @@ namespace RabbitMQHelloWorldConsumer
         static int consumerId = 0;
         static async Task Main(string[] args)
         {
-            RabbitMQParameters rabbitMQParameters = new()
-            {
-                exchangeName = "hello",
-                queueName = "hello.queue",
-                routingKey = "hello.queue",
-            };
-
-            ConnectionFactory factory = new()
-            {
-                UserName = "guest",
-                Password = "guest",
-                HostName = "localhost",
-                Port = 5672,
-            };
+            ConnectionFactory factory = new();
 
             IConnection connection = await factory.CreateConnectionAsync();
 
-            IChannel[] channels = [await StartConsume(connection, rabbitMQParameters),
-                await StartConsume(connection, rabbitMQParameters),
-                await StartConsume(connection, rabbitMQParameters)];
+            IChannel[] channels = [
+                await StartConsume(connection, new()
+                {
+                    exchangeName = "orders.direct",
+                    queueName = "order-created.queue",
+                    routingKey = "order-created",
+                }),
+                await StartConsume(connection, new()
+                {
+                    exchangeName = "orders.direct",
+                    queueName = "order-paid.queue",
+                    routingKey = "order-paid",
+                }),
+                await StartConsume(connection, new()
+                {
+                    exchangeName = "orders.direct",
+                    queueName = "order-cancelled.queue",
+                    routingKey = "order-cancelled",
+                })];
 
             Console.ReadLine();
 
@@ -57,7 +60,7 @@ namespace RabbitMQHelloWorldConsumer
             IChannel channel = await connection.CreateChannelAsync();
 
             await channel.ExchangeDeclareAsync(parameters.exchangeName, ExchangeType.Direct);
-            await channel.QueueDeclareAsync(parameters.queueName, false, false, false, null);
+            await channel.QueueDeclareAsync(parameters.queueName, true, false, false, null);
             await channel.QueueBindAsync(parameters.queueName, parameters.exchangeName, parameters.routingKey, null);
             await channel.BasicQosAsync(0, 10, false);
 
@@ -70,11 +73,15 @@ namespace RabbitMQHelloWorldConsumer
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += async (ch, ea) =>
             {
-                var task = JsonSerializer.Deserialize<Work>(ea.Body.Span);
+                JsonSerializerOptions jsonOptions = new()
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                };
+                var task = JsonSerializer.Deserialize<Work>(ea.Body.Span, jsonOptions);
 
                 await Task.Delay(1000);
 
-                Console.WriteLine($"ConsumerId: {currentConsumerId}, TaskId: {task.TaskId}, Type: {task.Type}, Payload: {task.Payload}");
+                Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.queueName}, TaskId: {task.TaskId}, Type: {task.Type}, Payload: {task.Payload}");
                 await channel.BasicAckAsync(ea.DeliveryTag, false);
             };
             return consumer;
