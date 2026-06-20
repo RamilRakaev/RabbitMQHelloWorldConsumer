@@ -61,10 +61,10 @@ namespace RabbitMQHelloWorldConsumer
         {
             IChannel channel = await connection.CreateChannelAsync();
 
-            await channel.ExchangeDeclareAsync(parameters.ExchangeName, ExchangeType.Topic);
-            await channel.QueueDeclareAsync(parameters.QueueName, false, true, false, null);
-            await channel.QueueBindAsync(parameters.QueueName, parameters.ExchangeName, parameters.RoutingKey, null);
-            await channel.BasicQosAsync(0, 10, false);
+            await channel.ExchangeDeclareAsync(exchange: parameters.ExchangeName, type: ExchangeType.Topic);
+            await channel.QueueDeclareAsync(parameters.QueueName, durable: true, exclusive: false, autoDelete: false, arguments: null);
+            await channel.QueueBindAsync(queue: parameters.QueueName, exchange: parameters.ExchangeName, routingKey: parameters.RoutingKey, arguments: null);
+            await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: 10, global: false);
 
             return channel;
         }
@@ -75,11 +75,30 @@ namespace RabbitMQHelloWorldConsumer
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += async (ch, ea) =>
             {
-                var text = Encoding.UTF8.GetString(ea.Body.Span);
                 await Task.Delay(1000);
-
-                Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, {text}");
-                await channel.BasicAckAsync(ea.DeliveryTag, false);
+                try
+                {
+                    JsonSerializerOptions options = new()
+                    {
+                        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    };
+                    var order = JsonSerializer.Deserialize<Order>(ea.Body.Span, options);
+                    if (order is null || order.Amount < 0)
+                    {
+                        Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, Amount is less than zero");
+                        await channel.BasicNackAsync(ea.DeliveryTag, false, false);
+                    }
+                    else
+                    {
+                        Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, {order}");
+                        await channel.BasicAckAsync(ea.DeliveryTag, false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, Error");
+                    await channel.BasicNackAsync(ea.DeliveryTag, false, false);
+                }
             };
             return consumer;
         }
@@ -91,4 +110,6 @@ namespace RabbitMQHelloWorldConsumer
         public string QueueName { get; set; }
         public string RoutingKey { get; set; }
     }
+
+    record Order(string OrderId, decimal Amount, string Currency);
 }
