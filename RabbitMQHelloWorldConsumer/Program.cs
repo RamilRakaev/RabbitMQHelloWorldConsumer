@@ -10,97 +10,130 @@ namespace RabbitMQHelloWorldConsumer
         static int consumerId = 0;
         static async Task Main(string[] args)
         {
+            var exchangeName = "payment.exchange";
+            var retryExchangeName = "payment.retry.exchange";
+            var deadLetteredExchangeName = "payment.dlx";
+
+            var queueName = "payment.process.queue";
+            var retryQueueName = "payment.retry.queue";
+            var deadLetteredQueueName = "payment.dlq";
+
             ConnectionFactory factory = new();
 
             IConnection connection = await factory.CreateConnectionAsync();
 
-            IChannel[] channels = [
-                await StartConsume(connection, new()
+
+
+            IChannel channel = await CreateChannel(connection, new()
+            {
+                ExchangeName = exchangeName,
+                QueueName = queueName,
+                RoutingKey = "",
+                Arguments = new()
                 {
-                    ExchangeName = "events.topic",
-                    QueueName = "eu-events.queue",
-                    RoutingKey = "*.*.eu",
-                }),
-                await StartConsume(connection, new()
+                    {"x-dead-letter-exchange" , deadLetteredExchangeName },
+                }
+            });
+            IChannel retryChannel = await CreateChannel(connection, new()
+            {
+                ExchangeName = retryExchangeName,
+                QueueName = retryQueueName,
+                RoutingKey = "",
+                Arguments = new()
                 {
-                    ExchangeName = "events.topic",
-                    QueueName = "payment-failed.queue",
-                    RoutingKey = "payment.failed.#",
-                }),
-                await StartConsume(connection, new()
+                    { "x-message-ttl", 5000 },
+                    {"x-dead-letter-exchange" , exchangeName },
+                    {"x-dead-letter-routing-key" , "" },
+                }
+            });
+            IChannel deadLetteredChannel = await CreateChannel(connection, new()
+            {
+                ExchangeName = deadLetteredExchangeName,
+                QueueName = deadLetteredQueueName,
+                RoutingKey = "",
+            });
+
+            AsyncEventingBasicConsumer consumer = new(channel);
+            consumer.ReceivedAsync += async (ch, ea) =>
                 {
-                    ExchangeName = "events.topic",
-                    QueueName = "all-orders.queue",
-                    RoutingKey = "order.#",
-                }),
-            ];
+                    try
+                    {
+                        JsonSerializerOptions options = new()
+                        {
+                            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                        };
+                        var paymentString = Encoding.UTF8.GetString(ea.Body.Span);
+                        var payment = JsonSerializer.Deserialize<PaymentRequested>(paymentString, options);
+
+                        if (payment.Amount < 0)
+                        {
+                            await Publish(deadLetteredChannel, payment, deadLetteredExchangeName);
+                            Console.WriteLine("Amoun ie less then zero");
+                            await channel.BasicAckAsync(ea.DeliveryTag, false);
+                        }
+                        else if (payment.Attempt >= 3)
+                        {
+                            Console.WriteLine($"Dead Lettered");
+
+                            await deadLetteredChannel.BasicPublishAsync(deadLetteredExchangeName, "", mandatory: true, body: ea.Body);
+                            await channel.BasicAckAsync(ea.DeliveryTag, false);
+                        }
+                        else if (payment.PaymentId.EndsWith("1"))
+                        {
+                            Console.WriteLine("⚠️ Temp Error -> Retry Queue");
+                            payment.Attempt++;
+                            await Publish(retryChannel, payment, retryExchangeName);
+                            await channel.BasicAckAsync(ea.DeliveryTag, false);
+                        }
+                        else
+                        {
+                            await channel.BasicAckAsync(ea.DeliveryTag, false);
+                            Console.WriteLine($"Receiving {paymentString}");
+                        }
+                    }
+                    catch(Exception exc)
+                    {
+                        Console.WriteLine(exc.Message);
+                        await deadLetteredChannel.BasicPublishAsync(deadLetteredExchangeName, "", mandatory: true, body: ea.Body);
+                    }
+                };
+
+            await channel.BasicConsumeAsync(queueName, false, consumer);
 
             Console.ReadLine();
-
-            foreach (var channel in channels)
-            {
-                await channel.CloseAsync();
-                await channel.DisposeAsync();
-            }
 
             await connection.CloseAsync();
             await connection.DisposeAsync();
         }
 
-        static async Task<IChannel> StartConsume(IConnection connection, RabbitMQParameters parameters)
+        static async Task Publish(IChannel channel, PaymentRequested payment, string exchangeName)
         {
-            var channel = await CreateChannel(connection, parameters);
-            var consumer = await CreateConsumer(channel, parameters);
+            JsonSerializerOptions options = new()
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            };
 
-            await channel.BasicConsumeAsync(parameters.QueueName, false, consumer);
+            var props = new BasicProperties
+            {
+                ContentType = "application/json",
+                DeliveryMode = DeliveryModes.Persistent,
+            };
+            var paymentJson = JsonSerializer.Serialize(payment, options);
+            var paymentBytes = Encoding.UTF8.GetBytes(paymentJson);
 
-            return channel;
+            await channel.BasicPublishAsync(exchangeName, "", mandatory: true, basicProperties: props, body: paymentBytes);
         }
 
         static async Task<IChannel> CreateChannel(IConnection connection, RabbitMQParameters parameters)
         {
             IChannel channel = await connection.CreateChannelAsync();
 
-            await channel.ExchangeDeclareAsync(exchange: parameters.ExchangeName, type: ExchangeType.Topic);
-            await channel.QueueDeclareAsync(parameters.QueueName, durable: true, exclusive: false, autoDelete: false, arguments: null);
+            await channel.ExchangeDeclareAsync(exchange: parameters.ExchangeName, type: ExchangeType.Direct, durable: true);
+            await channel.QueueDeclareAsync(parameters.QueueName, durable: true, exclusive: false, autoDelete: false, arguments: parameters.Arguments);
             await channel.QueueBindAsync(queue: parameters.QueueName, exchange: parameters.ExchangeName, routingKey: parameters.RoutingKey, arguments: null);
             await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: 10, global: false);
 
             return channel;
-        }
-
-        static async Task<AsyncEventingBasicConsumer> CreateConsumer(IChannel channel, RabbitMQParameters parameters)
-        {
-            var currentConsumerId = ++consumerId;
-            var consumer = new AsyncEventingBasicConsumer(channel);
-            consumer.ReceivedAsync += async (ch, ea) =>
-            {
-                await Task.Delay(1000);
-                try
-                {
-                    JsonSerializerOptions options = new()
-                    {
-                        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                    };
-                    var order = JsonSerializer.Deserialize<Order>(ea.Body.Span, options);
-                    if (order is null || order.Amount < 0)
-                    {
-                        Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, Amount is less than zero");
-                        await channel.BasicNackAsync(ea.DeliveryTag, false, false);
-                    }
-                    else
-                    {
-                        Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, {order}");
-                        await channel.BasicAckAsync(ea.DeliveryTag, false);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"ConsumerId: {currentConsumerId}, Queue Name: {parameters.QueueName}, Error");
-                    await channel.BasicNackAsync(ea.DeliveryTag, false, false);
-                }
-            };
-            return consumer;
         }
     }
 
@@ -109,7 +142,14 @@ namespace RabbitMQHelloWorldConsumer
         public string ExchangeName { get; set; }
         public string QueueName { get; set; }
         public string RoutingKey { get; set; }
+        public Dictionary<string, object> Arguments { get; set; }
     }
 
-    record Order(string OrderId, decimal Amount, string Currency);
+    class PaymentRequested
+    {
+        public string PaymentId { get; set; }
+        public string OrderId { get; set; }
+        public decimal Amount { get; set; }
+        public int Attempt { get; set; }
+    }
 }
