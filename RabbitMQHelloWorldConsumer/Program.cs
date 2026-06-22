@@ -1,4 +1,5 @@
-﻿using RabbitMQ.Client;
+﻿using Microsoft.EntityFrameworkCore;
+using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using System.Text;
 using System.Text.Json;
@@ -29,7 +30,7 @@ namespace RabbitMQHelloWorldConsumer
                 Arguments = new()
                 {
                     {"x-dead-letter-exchange" , deadLetteredExchangeName },
-                }
+                },
             });
             IChannel retryChannel = await CreateChannel(connection, new()
             {
@@ -61,37 +62,47 @@ namespace RabbitMQHelloWorldConsumer
                         };
                         var paymentString = Encoding.UTF8.GetString(ea.Body.Span);
                         var payment = JsonSerializer.Deserialize<PaymentRequested>(paymentString, options);
-
-                        if (payment.Amount < 0)
-                        {
-                            await Publish(deadLetteredChannel, payment, deadLetteredExchangeName);
-                            Console.WriteLine("General: Amount ie less then zero");
-                            await channel.BasicAckAsync(ea.DeliveryTag, false);
-                        }
-                        else if (payment.Attempt >= 3)
+                        if (payment.Attempt >= 3)
                         {
                             Console.WriteLine($"General: Dead Lettered");
 
-                            await deadLetteredChannel.BasicPublishAsync(deadLetteredExchangeName, "", mandatory: true, body: ea.Body);
+                            await deadLetteredChannel.BasicPublishAsync(deadLetteredExchangeName, "", mandatory: false, body: ea.Body);
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
                         }
-                        else if (payment.PaymentId.EndsWith("1"))
+                        else if (payment.Amount < 0)
                         {
-                            Console.WriteLine("General: Temp Error -> Retry Queue");
                             payment.Attempt++;
                             await Publish(retryChannel, payment, retryExchangeName);
+                            Console.WriteLine("General: Amount ie less then zero");
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
                         }
                         else
                         {
+                            using ApplicationContext db = new();
+                            db.Database.EnsureCreated();
+                            if (db.PaymentRequesteds.Any(p => p.PaymentId == payment.PaymentId))
+                            {
+                                Console.WriteLine($"General: Duplicate message skipped {paymentString}");
+                            }
+                            else
+                            {
+                                db.Add(payment);
+                                await db.SaveChangesAsync();
+                                Console.WriteLine($"General: Receiving {paymentString}");
+                            }
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
-                            Console.WriteLine($"General: Receiving {paymentString}");
                         }
                     }
-                    catch(Exception exc)
+                    catch (DbUpdateException)
+                    {
+                        Console.WriteLine($"General: Duplicate message skipped");
+                        await channel.BasicNackAsync(ea.DeliveryTag, false, false);
+                    }
+                    catch (Exception exc)
                     {
                         Console.WriteLine(exc.Message);
                         await deadLetteredChannel.BasicPublishAsync(deadLetteredExchangeName, "", mandatory: true, body: ea.Body);
+                        await channel.BasicNackAsync(ea.DeliveryTag, false, false);
                     }
                 };
 
@@ -149,13 +160,5 @@ namespace RabbitMQHelloWorldConsumer
         public string QueueName { get; set; }
         public string RoutingKey { get; set; }
         public Dictionary<string, object> Arguments { get; set; }
-    }
-
-    class PaymentRequested
-    {
-        public string PaymentId { get; set; }
-        public string OrderId { get; set; }
-        public decimal Amount { get; set; }
-        public int Attempt { get; set; }
     }
 }
