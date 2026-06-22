@@ -7,7 +7,6 @@ namespace RabbitMQHelloWorldConsumer
 {
     internal class Program
     {
-        static int consumerId = 0;
         static async Task Main(string[] args)
         {
             var exchangeName = "payment.exchange";
@@ -21,8 +20,6 @@ namespace RabbitMQHelloWorldConsumer
             ConnectionFactory factory = new();
 
             IConnection connection = await factory.CreateConnectionAsync();
-
-
 
             IChannel channel = await CreateChannel(connection, new()
             {
@@ -53,8 +50,8 @@ namespace RabbitMQHelloWorldConsumer
                 RoutingKey = "",
             });
 
-            AsyncEventingBasicConsumer consumer = new(channel);
-            consumer.ReceivedAsync += async (ch, ea) =>
+            AsyncEventingBasicConsumer generalConsumer = new(channel);
+            generalConsumer.ReceivedAsync += async (ch, ea) =>
                 {
                     try
                     {
@@ -68,19 +65,19 @@ namespace RabbitMQHelloWorldConsumer
                         if (payment.Amount < 0)
                         {
                             await Publish(deadLetteredChannel, payment, deadLetteredExchangeName);
-                            Console.WriteLine("Amoun ie less then zero");
+                            Console.WriteLine("General: Amount ie less then zero");
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
                         }
                         else if (payment.Attempt >= 3)
                         {
-                            Console.WriteLine($"Dead Lettered");
+                            Console.WriteLine($"General: Dead Lettered");
 
                             await deadLetteredChannel.BasicPublishAsync(deadLetteredExchangeName, "", mandatory: true, body: ea.Body);
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
                         }
                         else if (payment.PaymentId.EndsWith("1"))
                         {
-                            Console.WriteLine("⚠️ Temp Error -> Retry Queue");
+                            Console.WriteLine("General: Temp Error -> Retry Queue");
                             payment.Attempt++;
                             await Publish(retryChannel, payment, retryExchangeName);
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
@@ -88,7 +85,7 @@ namespace RabbitMQHelloWorldConsumer
                         else
                         {
                             await channel.BasicAckAsync(ea.DeliveryTag, false);
-                            Console.WriteLine($"Receiving {paymentString}");
+                            Console.WriteLine($"General: Receiving {paymentString}");
                         }
                     }
                     catch(Exception exc)
@@ -98,7 +95,16 @@ namespace RabbitMQHelloWorldConsumer
                     }
                 };
 
-            await channel.BasicConsumeAsync(queueName, false, consumer);
+            await channel.BasicConsumeAsync(queueName, false, generalConsumer);
+
+            AsyncEventingBasicConsumer deadLetteredConsumer = new(deadLetteredChannel);
+            deadLetteredConsumer.ReceivedAsync += async (ch, ea) =>
+            {
+                var paymentString = Encoding.UTF8.GetString(ea.Body.Span);
+                Console.WriteLine($"Dead lettered: {paymentString}");
+                await deadLetteredChannel.BasicAckAsync(ea.DeliveryTag, false);
+            };
+            await deadLetteredChannel.BasicConsumeAsync(deadLetteredQueueName, false, deadLetteredConsumer);
 
             Console.ReadLine();
 
